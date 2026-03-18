@@ -130,15 +130,15 @@ public:
             return;
         }
         stop_flag.clear();
-        thread = thread(&CommandHandler::_listen_loop, this);
+        thread = thread(&CommunicationEndpoint::_listen_loop, this);
         logger.event("communication endpoint started.");
     }
 
-    void send_signal(SignalMessage signal_message) {
+    void send_signal(SignalMessage& signal_message) {
 
     }
 
-    void send_telemetry (any data) {
+    void send_telemetry (any& data) {
 
     }
 

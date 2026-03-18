@@ -57,7 +57,7 @@ public:
         destination_id(destination_id),
         version(version), params(move(params)) {}
 
-    any getattr(string name) {
+    any getattr(string &name) {
         auto it = params.find(name);
         if (it == params.end()) {
             throw std::runtime_error("getattr: didnt find name"); 
