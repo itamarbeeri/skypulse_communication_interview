@@ -10,7 +10,9 @@
 #include <any>
 #include <thread>
 #include <chrono>
-#include "message_codec.py"
+#include <shared_mutex>
+#include <mutex>
+#include "message_codec.cpp"
 
 using std::string;
 using std::cout;
@@ -76,7 +78,7 @@ public:
     }
 };
 
-const string& cpu_info_string() {
+string cpu_info_string() {
     try {
             std::stringstream ss;
             ss << "Process ID=" << getpid() 
@@ -90,8 +92,8 @@ const string& cpu_info_string() {
         }
 }
 
-list<any>& _drain_queue(queue<any> &q) {
-    list<any> out;
+list<SignalMessage> _drain_queue(queue<SignalMessage> &q) {
+    list<SignalMessage> out;
     while (!q.empty()){
         out.push_back(std::move(q.front()));
         q.pop();
@@ -100,22 +102,37 @@ list<any>& _drain_queue(queue<any> &q) {
 }
 
 // nowait has no similar way in CPP, needs to make new class queue_thread_safe
-void _push_queue(queue<any> &q, any &item) {
+void _push_queue(queue<SignalMessage> &q, SignalMessage &item) {
     q.push(std::move(item));
 }
 
-// there isn't a threading.Event() in CPP
 class ThreadingEvent {
-public: 
-    bool is_set();
-    void clear();
-}
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool flag = false;
+public:
+    void set() {
+        std::lock_guard lock(mtx);
+        flag = true;
+        cv.notify_all();
+    }
+    bool is_set() {
+        std::lock_guard lock(mtx);
+        return flag;
+    }
+    void wait() {
+        std::unique_lock lock(mtx);
+        cv.wait(lock, [this] { return flag; });
+    }
+};
 
 class CommunicationEndpoint{
     LoggerWrapper logger;
     int node_id;
-    queue<any> signal_queue;
-    queue<any> _telemetry_queue;
+    std::nutex signal_mutex;
+    queue<SignalMessage> signal_queue;
+    std::mutex telemetry_mutex;
+    queue<SignalMessage> _telemetry_queue;
     mavlink link;
     ThreadingEvent stop_flag;
     thread thread;
@@ -138,7 +155,7 @@ public:
 
     }
 
-    void send_telemetry (any& data) {
+    void send_telemetry (SignalMessage& data) {
 
     }
 
@@ -179,12 +196,19 @@ public:
                     logger.error("version mismatch! local version is " + VERSION +
                         ", other endpoint is " + signal_message_ptr->version + "\n");
                 }
-
-                _push_queue(signal_queue, std::move(signal_message_ptr));
+                {
+                    std::lock_guard lock(signal_mutex);
+                    _push_queue(signal_queue, std::move(signal_message_ptr));
+                }
+                
             }
 
             else {
-                _push_queue(_telemetry_queue, malvink_message.get_msgbuf());
+                {
+                    std::lock_guard lock(telemetry_mutex);
+                    _push_queue(_telemetry_queue, malvink_message.get_msgbuf());
+                }
+               
             }
 
             std::this_thread::sleep_for(sleep_time);

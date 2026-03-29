@@ -1,6 +1,5 @@
 #include <string>
 #include <unordered_map>
-#include <any>
 #include <stdexcept>
 #include <pair>
 #include <vector>
@@ -8,15 +7,14 @@
 
 using std::string;
 using std::unordered_map;
-using std::any;
 using std::vector;
 
-const int VERSION = 1;
+const uint8_t VERSION = 1;
 string MESSAGE_ID = mavlink.MAVLINK_MSG_ID_DATA32;
-const int DATA_OFFSET = 0;
-const int AUTHENTICATION_OFFSET = 30;
+const uint8_t DATA_OFFSET = 0;
+const uint8_t AUTHENTICATION_OFFSET = 30;
 const uint16_t AUTHENTICATION_KEY = 0xABCD;
-const int MAX_PARAMS = (AUTHENTICATION_OFFSET - 4) / 4 ;
+const uint8_t MAX_PARAMS = (AUTHENTICATION_OFFSET - 4) / 4 ;
 
 typedef enum {
     SANITY,
@@ -42,27 +40,28 @@ typedef enum {
 class SignalMessage {
 public:
     Signal signal;
-    int source_id;
-    int destination_id;
-    int version;
-    unordered_map<string, any> params;
+    uint8_t source_id;
+    uint8_t destination_id;
+    uint8_t version;
+    unordered_map<string, int> params;
 
     SignalMessage(Signal signal,
-        int source_id = 0,
-        int destination_id = 0,
-        int version = VERSION,
-        const unordered_map<string, any> &params) :
+        uint8_t source_id = 0,
+        uint8_t destination_id = 0,
+        uint8_t version = VERSION,
+        /* using const refrance, so params is safe from changes*/
+        const unordered_map<string, int> &params) :
         signal(signal),
         source_id(source_id),
         destination_id(destination_id),
         version(version), params(move(params)) {}
 
-    any getattr(string &name) {
+    int getattr(string &name) {
         auto it = params.find(name);
         if (it == params.end()) {
             throw std::runtime_error("getattr: didnt find name"); 
         }
-        return it.second;
+        return it->second;
     } 
 };
 
@@ -77,16 +76,12 @@ const unordered_map<Signal, vector<string>> SIGNAL_SCHEMAS {
 
 Malvik build_malvik_message(SignalMessage &signal_message) {
     uint8_t buffer[32] = {0};
-    int data[4] = {signal_message.version, signal_message.source_id, signal_message.destination_id, signal_message.signal};
 
-    // < is little-endian, B is Byte
-    for (int i = 0; i < 4; i++) {
-        int offset = 4 * i;
-        buffer[offset] = data[i] & 0xFF;
-        buffer[offset + 1] = (data[i] >> 8) & 0xFF;
-        buffer[offset + 2] = (data[i] >> 16) & 0xFF;
-        buffer[offset + 3] = (data[i] >> 24) & 0xFF;
-    }
+    // < is little-endian, B is Byte, 4 Bytes in total.
+    buffer[DATA_OFFSET] = signal_message.version;
+    buffer[DATA_OFFSET + 1] = signal_message.source_id;
+    buffer[DATA_OFFSET + 2] = signal_message.destination_id;
+    buffer[DATA_OFFSET + 3] = static_cast<uint8_t>(signal_message.signal);
 
     // < is little-endian, H is 2 Bytes
     buffer[AUTHENTICATION_OFFSET] = (AUTHENTICATION_KEY) & 0xFF;
@@ -97,18 +92,17 @@ Malvik build_malvik_message(SignalMessage &signal_message) {
         throw std::runtime_error("no matchig scheme dor signal " << signal_message.signal);
     }
 
-    vector<string> parameter_list = it.second;
+    vector<string> parameter_list = it->second;
     if (parameter_list.size() > MAX_PARAMS) {
         throw std::runtime_error("signal too large, " << parameter_list.size() << " > " << MAX_PARAMS);
     }
 
     for (int i = 0; i < parameter_list.size(); i++) {
-        int offset = 4 + i * 4;
-        any val = signal_message.getattr(parameter_list[i]);
+        int offset = DATA_OFFSET + 4 + i * 4; // stacking vals (int = 4 bytes) into the buffer
+        int val = signal_message.getattr(parameter_list[i]);
         for (int j = 0; j < sizeof(val); j++) {
             buffer[offset + j] = (val >> (8 * j)) & 0xFF;
         }
-        
     }
 
     return MAVLink_data32_message(buffer); // assume it a real func which returns Malvic instance
@@ -122,20 +116,16 @@ uniqe_ptr<SignalMessage> parse_mavlink_message(Mavlink mav_msg) {
 
     uint16_t received_key =
         raw_data[AUTHENTICATION_OFFSET] |
-        (raw_data[AUTHENTICATION_OFFSET + 1] >> 0x1);
+        (raw_data[AUTHENTICATION_OFFSET + 1] >> 8);
     
     if (received_key != AUTHENTICATION_KEY) {
         return nullptr;
     }
 
-    int version = 0, src_id = 0, dest_id = 0, sig_id = 0;
-    for (int i = 0; i < 4; i++) {
-        int offset = i * 8;
-        version |= ((raw_data[i] << (offset)) & 0xFF) >> i;
-        src_id |= ((raw_data[4 + i] << (offset)) & 0xFF) >> i;
-        dest_id |= ((dest_id[8 + i] << (offset)) & 0xFF) >> i; 
-        sig_id |= ((dest_id[12 + i] << (offset)) & 0xFF) >> i;
-    }
+    uint8_t version = raw_data[DATA_OFFSET];
+    uint8_t src_id = raw_data[DATA_OFFSET + 1];
+    uint8_t dest_id = raw_data[DATA_OFFSET + 2];
+    uint8_t sig_id = raw_data[DATA_OFFSET + 3];
 
     if (sig_id > Signal::GO_TO || sig_id < 0) {
         throw std::runtime_error("invalid sig_id");
@@ -143,23 +133,23 @@ uniqe_ptr<SignalMessage> parse_mavlink_message(Mavlink mav_msg) {
 
     Signal sig = static_cast<Signal>(sig_id);
 
-    unordered_map<string, any> params;
+    unordered_map<string, int> params;
 
     auto it = SIGNAL_SCHEMAS.find[sig];
     if (it = SIGNAL_SCHEMAS.end()) {
         throw std::runtime_error("invalid sig");
     }
 
-    vector<string> schema = it.second;
+    vector<string> schema = it->second;
     for (int i = 0; i < schema.size(); i++) {
-        // i is 4-Bytes
-        uint32_t val = 0;
-        for (int j = 0; j < 4; j++) {
-            val |= ((raw_data[i] << (j * 8)) & 0xFF) >> j;
-        }
-        params[shema[i]] = val;
+        int offset = DATA_OFFSET + 4 + (i * 4);
+        val |= static_cast<int>(raw_data[offset]);
+        val |= static_cast<int>(raw_data[offset + 1]) << 8;
+        val |= static_cast<int>(raw_data[offset + 2]) << 16;
+        val |= static_cast<int>(raw_data[offset + 3]) << 24;
+        params[schema[i]] = val;
     }
 
-    return make_uniqe<SignalMessage>(sig, src_id, dest_id, version, params);
+    return make_unique<SignalMessage>(sig, src_id, dest_id, version, params);
     
 }
