@@ -129,7 +129,7 @@ public:
 class CommunicationEndpoint{
     LoggerWrapper logger;
     int node_id;
-    std::nutex signal_mutex;
+    std::mutex signal_mutex;
     queue<SignalMessage> signal_queue;
     std::mutex telemetry_mutex;
     queue<SignalMessage> _telemetry_queue;
